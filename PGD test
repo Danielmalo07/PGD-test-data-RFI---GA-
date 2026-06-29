@@ -16,16 +16,17 @@ df2 = pd.read_excel(
 )
 
 
-# Standardizing column names in order to align both datasets
+# Renaming date columns in both datasets to create naming consistency
 df1 = df1.rename(columns={"Month": "Date"})
 df2 = df2.rename(columns={"Month of Year": "Date"})
 
 
-# Renaming source column to create consistency across both datasets
+# Renaming source column in ads dataset to match analytics dataset structure
 df1 = df1.rename(columns={"Site (Site Directory)": "source"})
 
 
-# Normalizing column names by removing spaces and converting to lowercase
+# Standardizing all column names by converting to lowercase
+# and replacing spaces or special characters with underscores
 df1.columns = (
     df1.columns.str.lower()
     .str.replace(" ", "_")
@@ -39,19 +40,21 @@ df2.columns = (
 )
 
 
-# Converting date columns into a consistent datetime format
+# Formatting date columns to ensure both datasets use the same datetime format
 df1["date"] = pd.to_datetime(
     df1["date"],
     format="%Y-%m"
 )
 
+# Analytics dataset uses a different date format, so a separate conversion is required
 df2["date"] = pd.to_datetime(
     df2["date"].astype(str),
     format="%Y%m"
 )
 
 
-# Standardizing source values to avoid mismatches during joins
+# Standardizing source values to avoid inconsistencies during joins
+# by removing spaces and converting all values to lowercase
 df1["source"] = (
     df1["source"]
     .astype(str)
@@ -66,9 +69,53 @@ df2["source"] = (
     .str.lower()
 )
 
+print(df1["source"].unique())
+print(df2["source"].unique())
 
-# Formatting session duration field from analytics dataset
-df2["time"] = (
+
+# Additional data cleansing process to harmonize source names
+# and consolidate duplicated semantic entities across vendors
+source_mapping = {
+
+    # Health Union variations
+    "healthunion": "health union",
+    "health union, llc": "health union",
+
+    # Media IQ variations
+    "mediaiq": "media iq",
+    "miq": "media iq",
+
+    # Medicx variations
+    "medicx media solutions": "medicx",
+
+    # Aptus variations
+    "aptus": "aptus health",
+
+    # Remedy variations
+    "remedyhealth": "remedy health",
+    "remedy health media, llc": "remedy health",
+
+    # GoodRx variations
+    "goodrx.com": "goodrx",
+
+    # Zeta variations
+    "zeta": "zeta global",
+
+    # Adprime variations
+    "adprime": "adprime media inc",
+
+    # Parkinson variations
+    "parkinsonsnewstoday": "parkinsons news today"
+}
+
+# Applying source harmonization mapping to both datasets
+df1["source"] = df1["source"].replace(source_mapping)
+df2["source"] = df2["source"].replace(source_mapping)
+
+
+# Extracting time value from calculated AToS field
+# in order to create time-based engagement metrics later
+df2["Time"] = (
     df2["calculated_atos"]
     .astype(str)
     .str.split()
@@ -76,10 +123,11 @@ df2["time"] = (
 )
 
 print(df2["calculated_atos"].head(10))
-print(df2["time"].head())
+print(df2["Time"].head())
 
 
-# Creating date dimension table using all unique dates from both datasets
+# Combining all unique dates from both datasets
+# to create a centralized date dimension table
 all_dates = pd.concat([
     df1[["date"]],
     df2[["date"]]
@@ -88,7 +136,7 @@ all_dates = pd.concat([
 dim_date = all_dates.copy()
 
 
-# Creating date attributes for time intelligence analysis
+# Creating additional date attributes for time intelligence analysis in Power BI
 dim_date["year"] = dim_date["date"].dt.year
 dim_date["month"] = dim_date["date"].dt.month
 dim_date["month_name"] = dim_date["date"].dt.month_name()
@@ -104,7 +152,8 @@ dim_date["date_id"] = dim_date.index + 1
 print(dim_date.head())
 
 
-# Creating source dimension table with unique source values
+# Combining all unique source values from both datasets
+# to create a centralized source dimension table
 all_sources = pd.concat([
     df1[["source"]],
     df2[["source"]]
@@ -119,7 +168,7 @@ dim_source["source_id"] = dim_source.index + 1
 print(dim_source)
 
 
-# Creating campaign dimension table from ads dataset
+# Creating campaign dimension table from advertising dataset
 dim_campaign = (
     df1[["campaign"]]
     .drop_duplicates()
@@ -139,7 +188,7 @@ dim_device = (
 dim_device["device_id"] = dim_device.index + 1
 
 
-# Building initial fact_ads table by linking ads data with dimensions
+# Initial fact table creation by joining ads dataset with dimensions
 fact_ads = df1.merge(
     dim_source,
     on="source",
@@ -151,7 +200,7 @@ fact_ads = df1.merge(
 )
 
 
-# Building initial fact_analytics table by linking analytics data with dimensions
+# Initial fact table creation by joining analytics dataset with dimensions
 fact_analytics = df2.merge(
     dim_source,
     on="source",
@@ -163,7 +212,8 @@ fact_analytics = df2.merge(
 )
 
 
-# Joining ads dataset with source dimension to retrieve surrogate key
+# Merging ads dataset with source dimension
+# in order to retrieve surrogate key
 df1_fact = df1.merge(
     dim_source,
     on="source",
@@ -171,7 +221,7 @@ df1_fact = df1.merge(
 )
 
 
-# Removing original source field after assigning source_id
+# Removing original text-based source column after assigning source_id
 df1_fact = df1_fact.drop(columns=["source"])
 
 
@@ -184,7 +234,7 @@ df1_fact = df1_fact[
 ]
 
 
-# Adding date surrogate key to ads fact table
+# Assigning date surrogate key to ads fact table
 df1_fact = df1_fact.merge(
     dim_date[["date_id", "date"]],
     on="date",
@@ -192,11 +242,11 @@ df1_fact = df1_fact.merge(
 )
 
 
-# Removing original date field after assigning date_id
+# Removing original date column after assigning date_id
 df1_fact = df1_fact.drop(columns=["date"])
 
 
-# Rebuilding ads fact table with source_id and date_id
+# Rebuilding final ads fact table using only surrogate keys
 df1_fact = (
     df1
     .merge(dim_source, on="source", how="left")
@@ -206,7 +256,7 @@ df1_fact = (
 df1_fact = df1_fact.drop(columns=["source", "date"])
 
 
-# Repeating same transformation process for analytics fact table
+# Applying the same transformation process to analytics fact table
 df2_fact = (
     df2
     .merge(dim_source, on="source", how="left")
@@ -216,7 +266,15 @@ df2_fact = (
 df2_fact = df2_fact.drop(columns=["source", "date"])
 
 
-# Assigning campaign surrogate key to ads fact table
+# Adding campaign surrogate key to ads fact table
+dim_campaign = (
+    df1[["campaign"]]
+    .drop_duplicates()
+    .reset_index(drop=True)
+)
+
+dim_campaign["campaign_id"] = dim_campaign.index + 1
+
 df1_fact = df1_fact.merge(
     dim_campaign,
     on="campaign",
@@ -226,7 +284,8 @@ df1_fact = df1_fact.merge(
 df1_fact = df1_fact.drop(columns=["campaign"])
 
 
-# Rebuilding ads fact table with selected dimension keys only
+# Final reconstruction of ads fact table
+# keeping only foreign keys and measurable attributes
 df1_fact = (
     df1
     .merge(
@@ -244,7 +303,7 @@ df1_fact = (
 df1_fact = df1_fact.drop(columns=["source", "date"])
 
 
-# Reordering columns for final ads fact table
+# Reordering final ads fact table structure
 cols = ["date_id", "source_id"] + [
     c for c in df1_fact.columns
     if c not in ["date_id", "source_id"]
@@ -253,9 +312,11 @@ cols = ["date_id", "source_id"] + [
 df1_fact = df1_fact[cols]
 
 
-# Building final analytics fact table with surrogate keys
+# Building final analytics fact table
+# by assigning surrogate keys from source and date dimensions
 df2_fact = (
-    df2.merge(
+    df2
+    .merge(
         dim_source[["source", "source_id"]],
         on="source",
         how="left"
@@ -268,7 +329,7 @@ df2_fact = (
 )
 
 
-# Reordering columns for final analytics fact table
+# Reordering final analytics fact table structure
 cols = ["date_id", "source_id"] + [
     c for c in df2_fact.columns
     if c not in ["date_id", "source_id"]
@@ -277,7 +338,15 @@ cols = ["date_id", "source_id"] + [
 df2_fact = df2_fact[cols]
 
 
-# Exporting final star schema tables for Power BI semantic model
+# Validation step:
+# if any value different from zero appears,
+# it means some foreign keys did not match correctly
+print(df1_fact[["date_id", "source_id"]].isnull().sum())
+print(df2_fact[["date_id", "source_id"]].isnull().sum())
+
+
+# Exporting final star schema tables as CSV files
+# for Power BI semantic modeling
 dim_date.to_csv("dim_date.csv", index=False)
 dim_source.to_csv("dim_source.csv", index=False)
 
