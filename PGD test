@@ -1,0 +1,285 @@
+import pandas as pd
+import datetime as dt
+from datetime import datetime as dt
+
+
+# Loading both datasets from the Excel file
+df1 = pd.read_excel(
+    r"C:\Users\Daniel\Desktop\PGD test\Analytics Test & Data Set - Instructions.xlsx",
+    sheet_name=1
+)
+
+df2 = pd.read_excel(
+    r"C:\Users\Daniel\Desktop\PGD test\Analytics Test & Data Set - Instructions.xlsx",
+    sheet_name=2,
+    header=3
+)
+
+
+# Standardizing column names in order to align both datasets
+df1 = df1.rename(columns={"Month": "Date"})
+df2 = df2.rename(columns={"Month of Year": "Date"})
+
+
+# Renaming source column to create consistency across both datasets
+df1 = df1.rename(columns={"Site (Site Directory)": "source"})
+
+
+# Normalizing column names by removing spaces and converting to lowercase
+df1.columns = (
+    df1.columns.str.lower()
+    .str.replace(" ", "_")
+    .str.replace("-", "_")
+)
+
+df2.columns = (
+    df2.columns.str.lower()
+    .str.replace(" ", "_")
+    .str.replace("-", "_")
+)
+
+
+# Converting date columns into a consistent datetime format
+df1["date"] = pd.to_datetime(
+    df1["date"],
+    format="%Y-%m"
+)
+
+df2["date"] = pd.to_datetime(
+    df2["date"].astype(str),
+    format="%Y%m"
+)
+
+
+# Standardizing source values to avoid mismatches during joins
+df1["source"] = (
+    df1["source"]
+    .astype(str)
+    .str.strip()
+    .str.lower()
+)
+
+df2["source"] = (
+    df2["source"]
+    .astype(str)
+    .str.strip()
+    .str.lower()
+)
+
+
+# Formatting session duration field from analytics dataset
+df2["time"] = (
+    df2["calculated_atos"]
+    .astype(str)
+    .str.split()
+    .str[-1]
+)
+
+print(df2["calculated_atos"].head(10))
+print(df2["time"].head())
+
+
+# Creating date dimension table using all unique dates from both datasets
+all_dates = pd.concat([
+    df1[["date"]],
+    df2[["date"]]
+]).drop_duplicates().copy()
+
+dim_date = all_dates.copy()
+
+
+# Creating date attributes for time intelligence analysis
+dim_date["year"] = dim_date["date"].dt.year
+dim_date["month"] = dim_date["date"].dt.month
+dim_date["month_name"] = dim_date["date"].dt.month_name()
+dim_date["quarter"] = dim_date["date"].dt.quarter
+dim_date["week"] = dim_date["date"].dt.isocalendar().week
+dim_date["weekday"] = dim_date["date"].dt.day_name()
+
+
+# Creating surrogate key for date dimension
+dim_date = dim_date.sort_values("date").reset_index(drop=True)
+dim_date["date_id"] = dim_date.index + 1
+
+print(dim_date.head())
+
+
+# Creating source dimension table with unique source values
+all_sources = pd.concat([
+    df1[["source"]],
+    df2[["source"]]
+]).drop_duplicates().copy()
+
+dim_source = all_sources.reset_index(drop=True)
+
+
+# Creating surrogate key for source dimension
+dim_source["source_id"] = dim_source.index + 1
+
+print(dim_source)
+
+
+# Creating campaign dimension table from ads dataset
+dim_campaign = (
+    df1[["campaign"]]
+    .drop_duplicates()
+    .reset_index(drop=True)
+)
+
+dim_campaign["campaign_id"] = dim_campaign.index + 1
+
+
+# Creating device dimension table from analytics dataset
+dim_device = (
+    df2[["device_category"]]
+    .drop_duplicates()
+    .reset_index(drop=True)
+)
+
+dim_device["device_id"] = dim_device.index + 1
+
+
+# Building initial fact_ads table by linking ads data with dimensions
+fact_ads = df1.merge(
+    dim_source,
+    on="source",
+    how="left"
+).merge(
+    dim_date,
+    on="date",
+    how="left"
+)
+
+
+# Building initial fact_analytics table by linking analytics data with dimensions
+fact_analytics = df2.merge(
+    dim_source,
+    on="source",
+    how="left"
+).merge(
+    dim_date,
+    on="date",
+    how="left"
+)
+
+
+# Joining ads dataset with source dimension to retrieve surrogate key
+df1_fact = df1.merge(
+    dim_source,
+    on="source",
+    how="left"
+)
+
+
+# Removing original source field after assigning source_id
+df1_fact = df1_fact.drop(columns=["source"])
+
+
+# Reordering columns to place surrogate key first
+df1_fact = df1_fact[
+    ["source_id"] + [
+        col for col in df1_fact.columns
+        if col != "source_id"
+    ]
+]
+
+
+# Adding date surrogate key to ads fact table
+df1_fact = df1_fact.merge(
+    dim_date[["date_id", "date"]],
+    on="date",
+    how="left"
+)
+
+
+# Removing original date field after assigning date_id
+df1_fact = df1_fact.drop(columns=["date"])
+
+
+# Rebuilding ads fact table with source_id and date_id
+df1_fact = (
+    df1
+    .merge(dim_source, on="source", how="left")
+    .merge(dim_date[["date_id", "date"]], on="date", how="left")
+)
+
+df1_fact = df1_fact.drop(columns=["source", "date"])
+
+
+# Repeating same transformation process for analytics fact table
+df2_fact = (
+    df2
+    .merge(dim_source, on="source", how="left")
+    .merge(dim_date[["date_id", "date"]], on="date", how="left")
+)
+
+df2_fact = df2_fact.drop(columns=["source", "date"])
+
+
+# Assigning campaign surrogate key to ads fact table
+df1_fact = df1_fact.merge(
+    dim_campaign,
+    on="campaign",
+    how="left"
+)
+
+df1_fact = df1_fact.drop(columns=["campaign"])
+
+
+# Rebuilding ads fact table with selected dimension keys only
+df1_fact = (
+    df1
+    .merge(
+        dim_source[["source", "source_id"]],
+        on="source",
+        how="left"
+    )
+    .merge(
+        dim_date[["date", "date_id"]],
+        on="date",
+        how="left"
+    )
+)
+
+df1_fact = df1_fact.drop(columns=["source", "date"])
+
+
+# Reordering columns for final ads fact table
+cols = ["date_id", "source_id"] + [
+    c for c in df1_fact.columns
+    if c not in ["date_id", "source_id"]
+]
+
+df1_fact = df1_fact[cols]
+
+
+# Building final analytics fact table with surrogate keys
+df2_fact = (
+    df2.merge(
+        dim_source[["source", "source_id"]],
+        on="source",
+        how="left"
+    )
+    .merge(
+        dim_date[["date", "date_id"]],
+        on="date",
+        how="left"
+    )
+)
+
+
+# Reordering columns for final analytics fact table
+cols = ["date_id", "source_id"] + [
+    c for c in df2_fact.columns
+    if c not in ["date_id", "source_id"]
+]
+
+df2_fact = df2_fact[cols]
+
+
+# Exporting final star schema tables for Power BI semantic model
+dim_date.to_csv("dim_date.csv", index=False)
+dim_source.to_csv("dim_source.csv", index=False)
+
+df1_fact.to_csv("fact_ads.csv", index=False)
+df2_fact.to_csv("fact_analytics.csv", index=False)
